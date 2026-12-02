@@ -89,6 +89,9 @@ public class Order {
     @Column(name = "country_code", nullable = false, length = 2)
     private String countryCode = "BR";
 
+    @Column(name = "notes", columnDefinition = "TEXT")
+    private String notes;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -228,6 +231,10 @@ public class Order {
         return countryCode;
     }
 
+    public String getNotes() {
+        return notes;
+    }
+
     public Instant getCreatedAt() {
         return createdAt;
     }
@@ -326,5 +333,9 @@ public class Order {
 
     public void setCountryCode(String countryCode) {
         this.countryCode = countryCode;
+    }
+
+    public void setNotes(String notes) {
+        this.notes = notes;
     }
 }

@@ -1,4 +1,4 @@
-﻿import { useMemo, useState, type FormEvent } from 'react'
+﻿import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import {
   CalendarDays,
   CheckCircle2,
@@ -17,6 +17,20 @@ import {
 
 import './OrdersPage.css'
 
+import {
+  createCustomer,
+  listCustomers,
+  updateCustomer,
+  type Customer,
+  type CustomerInput,
+} from '../services/customerService'
+import {
+  createOrder,
+  listOrders,
+  updateOrder,
+  type ApiOrder,
+  type OrderPayload,
+} from '../services/orderService'
 
 type OrderStatus =
   | 'Recebido'
@@ -25,7 +39,8 @@ type OrderStatus =
   | 'Cancelado'
 
 type Order = {
-  id: number
+  id: string
+  customerId: string
   code: string
   customer: string
   date: string
@@ -112,16 +127,102 @@ const createEmptyOrderForm = (): OrderFormData => ({
 
 
 
-const initialOrders: Order[] = [
-  { id: 1, code: 'PED-2026-001', customer: 'Mariana Oliveira', date: '2026-11-25', total: 489.90, status: 'Recebido' },
-  { id: 2, code: 'PED-2026-002', customer: 'Roberto Santos', date: '2026-11-25', total: 1250.00, status: 'Em separação' },
-  { id: 3, code: 'PED-2026-003', customer: 'Camila Ferreira', date: '2026-11-24', total: 320.50, status: 'Pronto para envio' },
-  { id: 4, code: 'PED-2026-004', customer: 'André Costa', date: '2026-11-24', total: 879.90, status: 'Recebido' },
-  { id: 5, code: 'PED-2026-005', customer: 'Juliana Martins', date: '2026-11-23', total: 215.00, status: 'Cancelado' },
-  { id: 6, code: 'PED-2026-006', customer: 'Felipe Almeida', date: '2026-11-23', total: 1640.00, status: 'Em separação' },
-  { id: 7, code: 'PED-2026-007', customer: 'Patrícia Lima', date: '2026-11-22', total: 590.00, status: 'Pronto para envio' },
-  { id: 8, code: 'PED-2026-008', customer: 'Gabriel Souza', date: '2026-11-22', total: 740.80, status: 'Recebido' },
-]
+// Status gravados pela API -> rótulos exibidos na tela.
+const statusLabels: Record<string, OrderStatus> = {
+  pending: 'Recebido',
+  received: 'Recebido',
+  picking: 'Em separação',
+  processing: 'Em separação',
+  ready: 'Pronto para envio',
+  ready_to_ship: 'Pronto para envio',
+  cancelled: 'Cancelado',
+  canceled: 'Cancelado',
+}
+
+const toStatusLabel = (status: string): OrderStatus =>
+  statusLabels[status] ?? 'Recebido'
+
+const toLocalDateKey = (isoDate: string) => {
+  const date = new Date(isoDate)
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+
+  return `${date.getFullYear()}-${month}-${day}`
+}
+
+const toInputNumber = (value: number | null | undefined) =>
+  value == null ? '' : String(value).replace('.', ',')
+
+const onlyDigits = (value: string) => value.replace(/\D/g, '')
+
+const blankToNull = (value: string) => {
+  const trimmed = value.trim()
+  return trimmed === '' ? null : trimmed
+}
+
+async function fetchOrdersData() {
+  const [apiOrders, apiCustomers] = await Promise.all([
+    listOrders(),
+    listCustomers(),
+  ])
+
+  const customersById = new Map(
+    apiCustomers.map((customer) => [customer.id, customer]),
+  )
+
+  return {
+    customers: apiCustomers,
+    orders: apiOrders.map((order) =>
+      toOrder(order, customersById.get(order.customerId)),
+    ),
+  }
+}
+
+function toOrder(apiOrder: ApiOrder, customer: Customer | undefined): Order {
+  const customerName =
+    apiOrder.recipientName || customer?.name || 'Cliente não informado'
+
+  return {
+    id: apiOrder.id,
+    customerId: apiOrder.customerId,
+    code: apiOrder.orderNumber || `PED-${apiOrder.id.slice(0, 8).toUpperCase()}`,
+    customer: customerName,
+    date: toLocalDateKey(apiOrder.placedAt ?? apiOrder.createdAt),
+    total: Number(apiOrder.total),
+    status: toStatusLabel(apiOrder.status),
+    details: {
+      customer: {
+        name: customerName,
+        phone: apiOrder.recipientPhone ?? customer?.phone ?? '',
+        email: apiOrder.recipientEmail ?? customer?.email ?? '',
+        document: customer?.document ?? '',
+      },
+      address: {
+        postalCode: apiOrder.postalCode ?? '',
+        street: apiOrder.street ?? '',
+        number: apiOrder.addressNumber ?? '',
+        complement: apiOrder.complement ?? '',
+        neighborhood: apiOrder.neighborhood ?? '',
+        city: apiOrder.city ?? '',
+        state: apiOrder.state ?? '',
+      },
+      order: {
+        orderNumber: apiOrder.orderNumber ?? '',
+        source: apiOrder.source,
+        shippingCost: toInputNumber(apiOrder.shippingCost),
+        discount: toInputNumber(apiOrder.discount),
+        notes: apiOrder.notes ?? '',
+      },
+      items: apiOrder.items.map((item) => ({
+        sku: item.sku ?? '',
+        productName: item.productName,
+        quantity: String(item.quantity),
+        unitPrice: toInputNumber(item.unitPrice),
+        discount: toInputNumber(item.discount),
+      })),
+    },
+  }
+}
 
 const filters = [
   'Todos',
@@ -173,7 +274,12 @@ function StatusBadge({ status }: { status: OrderStatus }) {
 export default function OrdersPage() {
   const [cepLoading, setCepLoading] = useState(false)
   const [cepMessage, setCepMessage] = useState('')
-  const [orders, setOrders] = useState(initialOrders)
+  const [orders, setOrders] = useState<Order[]>([])
+  const [customers, setCustomers] = useState<Customer[]>([])
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [formError, setFormError] = useState('')
   const [search, setSearch] = useState('')
   const [activeFilter, setActiveFilter] = useState<Filter>('Todos')
   const [currentPage, setCurrentPage] = useState(1)
@@ -183,6 +289,37 @@ export default function OrdersPage() {
   const [orderForm, setOrderForm] = useState<OrderFormData>(
     createEmptyOrderForm,
   )
+
+  const loadOrders = useCallback(() => {
+    let cancelled = false
+
+    fetchOrdersData()
+      .then((data) => {
+        if (cancelled) return
+
+        setLoadError('')
+        setCustomers(data.customers)
+        setOrders(data.orders)
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return
+
+        setLoadError(
+          error instanceof Error
+            ? error.message
+            : 'Não foi possível carregar os pedidos.',
+        )
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  useEffect(() => loadOrders(), [loadOrders])
 
   function handleItemChange(
     index: number,
@@ -383,59 +520,98 @@ export default function OrdersPage() {
 
     setSelectedOrder(order)
     setEditingOrder(true)
+    setFormError('')
     setCepMessage('')
     setCepLoading(false)
     setModalOpen(true)
   }
 
-  function handleCreateOrder(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-
-    const customerName = orderForm.customer.name.trim()
-
-    const hasValidItem = orderForm.items.some((item) => {
-      return (
-        item.productName.trim() !== '' &&
-        parseMoney(item.quantity) > 0 &&
-        parseMoney(item.unitPrice) > 0
-      )
-    })
-
-    if (!customerName || !hasValidItem || orderTotal <= 0) {
-      return
-    }
-
-    const nextId = Math.max(0, ...orders.map((order) => order.id)) + 1
-
-    const newOrder: Order = {
-      id: nextId,
-      code: `PED-2026-${String(nextId).padStart(3, '0')}`,
-      customer: customerName,
-      date: new Date().toISOString().slice(0, 10),
-      total: orderTotal,
-      status: 'Recebido',
-      details: {
-        customer: { ...orderForm.customer },
-        address: { ...orderForm.address },
-        order: { ...orderForm.order },
-        items: orderForm.items.map((item) => ({ ...item })),
-      },
-    }
-
-    setOrders((previous) => [newOrder, ...previous])
+  function openCreateModal() {
     setOrderForm(createEmptyOrderForm())
+    setSelectedOrder(null)
+    setEditingOrder(false)
+    setFormError('')
     setCepMessage('')
     setCepLoading(false)
-    setActiveFilter('Todos')
-    setSearch('')
-    setCurrentPage(1)
-    setModalOpen(false)
+    setModalOpen(true)
   }
 
-  function handleSaveOrder(event: FormEvent<HTMLFormElement>) {
+  function closeFormModal() {
+    if (saving) {
+      return
+    }
+
+    setModalOpen(false)
+    setEditingOrder(false)
+    setFormError('')
+  }
+
+  async function resolveCustomerId(existingCustomerId?: string) {
+    const input: CustomerInput = {
+      name: orderForm.customer.name.trim(),
+      document: blankToNull(onlyDigits(orderForm.customer.document)),
+      phone: blankToNull(orderForm.customer.phone),
+      email: blankToNull(orderForm.customer.email),
+    }
+
+    const sameDocument = input.document
+      ? customers.find(
+          (customer) => onlyDigits(customer.document ?? '') === input.document,
+        )
+      : undefined
+
+    // Na edição, mantém o cliente atual, a menos que o documento aponte para outro cliente.
+    const targetId = sameDocument?.id ?? existingCustomerId
+
+    const saved = targetId
+      ? await updateCustomer(targetId, input)
+      : await createCustomer(input)
+
+    setCustomers((previous) => [
+      ...previous.filter((customer) => customer.id !== saved.id),
+      saved,
+    ])
+
+    return saved
+  }
+
+  function buildOrderPayload(customerId: string): OrderPayload {
+    return {
+      customerId,
+      source: orderForm.order.source || 'manual',
+      orderNumber: blankToNull(orderForm.order.orderNumber),
+      shippingCost: Math.max(0, parseMoney(orderForm.order.shippingCost)),
+      discount: Math.max(0, parseMoney(orderForm.order.discount)),
+      recipientName: blankToNull(orderForm.customer.name),
+      recipientPhone: blankToNull(orderForm.customer.phone),
+      recipientEmail: blankToNull(orderForm.customer.email),
+      postalCode: blankToNull(orderForm.address.postalCode),
+      street: blankToNull(orderForm.address.street),
+      addressNumber: blankToNull(orderForm.address.number),
+      complement: blankToNull(orderForm.address.complement),
+      neighborhood: blankToNull(orderForm.address.neighborhood),
+      city: blankToNull(orderForm.address.city),
+      state: blankToNull(orderForm.address.state),
+      notes: blankToNull(orderForm.order.notes),
+      items: orderForm.items
+        .filter((item) => item.productName.trim() !== '')
+        .map((item, index) => ({
+          sku: blankToNull(item.sku),
+          productName: item.productName.trim(),
+          description: null,
+          quantity: parseMoney(item.quantity),
+          unit: null,
+          unitPrice: Math.max(0, parseMoney(item.unitPrice)),
+          discount: Math.max(0, parseMoney(item.discount)),
+          position: index + 1,
+        })),
+    }
+  }
+
+  async function handleSubmitOrder(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
 
-    if (!selectedOrder) {
+    if (saving) {
       return
     }
 
@@ -449,33 +625,64 @@ export default function OrdersPage() {
       )
     })
 
-    if (!customerName || !hasValidItem || orderTotal <= 0) {
+    if (!customerName) {
+      setFormError('Informe o nome do cliente.')
       return
     }
 
-    const updatedOrder: Order = {
-      ...selectedOrder,
-      customer: customerName,
-      total: orderTotal,
-      details: {
-        customer: { ...orderForm.customer },
-        address: { ...orderForm.address },
-        order: { ...orderForm.order },
-        items: orderForm.items.map((item) => ({ ...item })),
-      },
+    if (!hasValidItem || orderTotal <= 0) {
+      setFormError('Adicione pelo menos um produto com quantidade e preço.')
+      return
     }
 
-    setOrders((previous) =>
-      previous.map((order) =>
-        order.id === selectedOrder.id ? updatedOrder : order,
-      ),
-    )
+    const isEditing = editingOrder && selectedOrder !== null
 
-    setSelectedOrder(updatedOrder)
-    setEditingOrder(false)
-    setCepMessage('')
-    setCepLoading(false)
-    setModalOpen(false)
+    setSaving(true)
+    setFormError('')
+
+    try {
+      const customer = await resolveCustomerId(
+        isEditing ? selectedOrder.customerId : undefined,
+      )
+
+      const payload = buildOrderPayload(customer.id)
+
+      const savedOrder = isEditing
+        ? await updateOrder(selectedOrder.id, payload)
+        : await createOrder(payload)
+
+      const order = toOrder(savedOrder, customer)
+
+      setOrders((previous) =>
+        isEditing
+          ? previous.map((current) =>
+              current.id === order.id ? order : current,
+            )
+          : [order, ...previous],
+      )
+
+      if (isEditing) {
+        setSelectedOrder(order)
+      } else {
+        setActiveFilter('Todos')
+        setSearch('')
+        setCurrentPage(1)
+      }
+
+      setOrderForm(createEmptyOrderForm())
+      setEditingOrder(false)
+      setCepMessage('')
+      setCepLoading(false)
+      setModalOpen(false)
+    } catch (error) {
+      setFormError(
+        error instanceof Error
+          ? error.message
+          : 'Não foi possível salvar o pedido.',
+      )
+    } finally {
+      setSaving(false)
+    }
   }
 
   return (
@@ -487,7 +694,7 @@ export default function OrdersPage() {
           <p>Gerencie os pedidos e acompanhe cada etapa da operação.</p>
         </div>
 
-        <button className="new-order-button" onClick={() => setModalOpen(true)}>
+        <button className="new-order-button" onClick={openCreateModal}>
           <Plus size={18} />
           Novo pedido
         </button>
@@ -618,11 +825,40 @@ export default function OrdersPage() {
             </tbody>
           </table>
 
-          {visibleOrders.length === 0 && (
+          {loading && (
+            <div className="orders-empty">
+              <Clock3 size={30} />
+              <strong>Carregando pedidos...</strong>
+            </div>
+          )}
+
+          {!loading && loadError && (
+            <div className="orders-empty">
+              <XCircle size={30} />
+              <strong>{loadError}</strong>
+              <button
+                type="button"
+                className="cancel-order-button"
+                onClick={() => {
+                  setLoading(true)
+                  setLoadError('')
+                  loadOrders()
+                }}
+              >
+                Tentar novamente
+              </button>
+            </div>
+          )}
+
+          {!loading && !loadError && visibleOrders.length === 0 && (
             <div className="orders-empty">
               <Package size={30} />
               <strong>Nenhum pedido encontrado</strong>
-              <span>Tente alterar sua pesquisa ou os filtros.</span>
+              <span>
+                {orders.length === 0
+                  ? 'Cadastre o primeiro pedido pelo botão "Novo pedido".'
+                  : 'Tente alterar sua pesquisa ou os filtros.'}
+              </span>
             </div>
           )}
         </div>
@@ -653,7 +889,7 @@ export default function OrdersPage() {
       </section>
 
       {modalOpen && (
-        <div className="order-modal-backdrop" onClick={() => setModalOpen(false)}>
+        <div className="order-modal-backdrop" onClick={closeFormModal}>
           <section
             className="order-modal"
             role="dialog"
@@ -678,16 +914,13 @@ export default function OrdersPage() {
                 type="button"
                 className="modal-close"
                 aria-label="Fechar"
-                onClick={() => {
-                  setModalOpen(false)
-                  setEditingOrder(false)
-                }}
+                onClick={closeFormModal}
               >
                 <X size={20} />
               </button>
             </div>
 
-            <form onSubmit={editingOrder ? handleSaveOrder : handleCreateOrder}>
+            <form onSubmit={handleSubmitOrder}>
               {/* DADOS DO CLIENTE */}
               <section className="form-section">
                 <h3 className="form-section-title">Dados do cliente</h3>
@@ -1069,17 +1302,32 @@ export default function OrdersPage() {
                 O pedido será criado com o status Recebido. Nenhuma entrega será criada automaticamente.
               </div>
 
+              {formError && (
+                <div className="order-form-error" role="alert">
+                  {formError}
+                </div>
+              )}
+
               <div className="order-modal-actions">
                 <button
                   type="button"
                   className="cancel-order-button"
-                  onClick={() => setModalOpen(false)}
+                  onClick={closeFormModal}
+                  disabled={saving}
                 >
                   Cancelar
                 </button>
 
-                <button type="submit" className="confirm-order-button">
-                  {editingOrder ? 'Salvar alterações' : 'Cadastrar pedido'}
+                <button
+                  type="submit"
+                  className="confirm-order-button"
+                  disabled={saving}
+                >
+                  {saving
+                    ? 'Salvando...'
+                    : editingOrder
+                      ? 'Salvar alterações'
+                      : 'Cadastrar pedido'}
                 </button>
               </div>
             </form>
@@ -1173,7 +1421,7 @@ export default function OrdersPage() {
                 </>
               ) : (
                 <p className="detail-no-data">
-                  Este pedido de demonstração não possui informações detalhadas cadastradas.
+                  Este pedido não possui informações detalhadas.
                 </p>
               )}
             </div>

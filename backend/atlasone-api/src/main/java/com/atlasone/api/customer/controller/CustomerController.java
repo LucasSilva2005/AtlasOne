@@ -1,6 +1,9 @@
-
 package com.atlasone.api.customer.controller;
 
+import com.atlasone.api.common.security.AuthenticatedUser;
+import com.atlasone.api.customer.dto.CustomerDocumentLookupRequest;
+import com.atlasone.api.customer.dto.CustomerLookupResponse;
+import com.atlasone.api.customer.dto.CustomerRequest;
 import com.atlasone.api.customer.entity.Customer;
 import com.atlasone.api.customer.service.CustomerService;
 
@@ -12,6 +15,11 @@ import org.springframework.web.bind.annotation.*;
 import java.util.List;
 import java.util.UUID;
 
+/**
+ * Cadastro de clientes: restrito a administradores e operadores. Cadastro e edição recebem
+ * DTOs (CustomerRequest): id, organização, status e datas nunca vêm do corpo da requisição.
+ * Motoristas recebem dados de clientes apenas pelos endpoints operacionais de entrega.
+ */
 @RestController
 @RequestMapping("/api/v1/customers")
 public class CustomerController {
@@ -23,53 +31,44 @@ public class CustomerController {
     }
 
     @GetMapping
-    public List<Customer> findAll(
-            @AuthenticationPrincipal Jwt jwt) {
-        UUID organizationId = getOrganizationId(jwt);
+    public List<Customer> findAll(@AuthenticationPrincipal Jwt jwt) {
+        return customerService.findAll(AuthenticatedUser.from(jwt));
+    }
 
-        return customerService.findAll(organizationId);
+    /**
+     * Busca por CPF/CNPJ (com ou sem máscara) para o formulário de pedido. O documento vai no
+     * corpo ({"document": "..."}), e não na URL, para não ficar registrado em logs de acesso.
+     * Não altera nada.
+     */
+    @PostMapping("/by-document")
+    public CustomerLookupResponse findByDocument(
+            @RequestBody(required = false) CustomerDocumentLookupRequest request,
+            @AuthenticationPrincipal Jwt jwt) {
+        return customerService.findByDocument(
+                AuthenticatedUser.from(jwt),
+                request == null ? null : request.document());
     }
 
     @GetMapping("/{id}")
     public Customer findById(
             @PathVariable UUID id,
             @AuthenticationPrincipal Jwt jwt) {
-        UUID organizationId = getOrganizationId(jwt);
-
-        return customerService.findById(organizationId, id);
+        return customerService.findById(AuthenticatedUser.from(jwt), id);
     }
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public Customer create(
-            @RequestBody Customer customer,
+            @RequestBody CustomerRequest request,
             @AuthenticationPrincipal Jwt jwt) {
-        UUID organizationId = getOrganizationId(jwt);
-
-        return customerService.create(organizationId, customer);
+        return customerService.create(AuthenticatedUser.from(jwt), request);
     }
 
     @PutMapping("/{id}")
     public Customer update(
             @PathVariable UUID id,
-            @RequestBody Customer customer,
+            @RequestBody CustomerRequest request,
             @AuthenticationPrincipal Jwt jwt) {
-        UUID organizationId = getOrganizationId(jwt);
-
-        return customerService.update(
-                organizationId,
-                id,
-                customer);
-    }
-
-    private UUID getOrganizationId(Jwt jwt) {
-        String organizationId = jwt.getClaimAsString("organization_id");
-
-        if (organizationId == null || organizationId.isBlank()) {
-            throw new IllegalArgumentException(
-                    "Organização não encontrada no token.");
-        }
-
-        return UUID.fromString(organizationId);
+        return customerService.update(AuthenticatedUser.from(jwt), id, request);
     }
 }

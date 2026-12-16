@@ -45,6 +45,14 @@ public class Customer {
     protected Customer() {
     }
 
+    /** Novo cliente ativo da organização informada. */
+    public static Customer newForOrganization(UUID organizationId) {
+        Customer customer = new Customer();
+        customer.setOrganizationId(organizationId);
+        customer.setStatus("active");
+        return customer;
+    }
+
     @PrePersist
     protected void onCreate() {
         Instant now = Instant.now();

@@ -196,6 +196,8 @@ As alterações estruturais são controladas pelo Flyway, através de migrations
 | V6 | Regras de rotas e atribuições |
 | V7 | Autenticação de usuários |
 | V8 | Tokens de atualização de sessão |
+| V9 | Observações dos pedidos |
+| V10 | Documento (CPF/CNPJ) do destinatário no pedido |
 
 **Importante:** migrations já aplicadas não devem ser editadas. Novas alterações no banco devem ser adicionadas através de novas migrations.
 
@@ -350,9 +352,88 @@ Prefixo:
 | Método | Endpoint | Descrição |
 |---|---|---|
 | POST | `/api/v1/auth/login` | Autenticação de usuário |
+| POST | `/api/v1/auth/refresh` | Renovação do token de acesso |
+| GET | `/api/v1/customers` | Lista os clientes da organização |
+| POST | `/api/v1/customers/by-document` | Busca o cliente da organização por CPF/CNPJ, enviado no corpo `{"document": "..."}` (formulário de pedido) |
+| GET | `/api/v1/customers/{id}` | Detalha um cliente |
+| POST | `/api/v1/customers` | Cadastra um cliente |
+| PUT | `/api/v1/customers/{id}` | Atualiza um cliente |
+| GET | `/api/v1/orders` | Lista os pedidos da organização, com itens |
+| GET | `/api/v1/orders/{id}` | Detalha um pedido |
+| POST | `/api/v1/orders` | Cadastra um pedido (totais calculados no servidor) |
+| PUT | `/api/v1/orders/{id}` | Atualiza um pedido; os itens são atualizados pelo `id` |
+| PATCH | `/api/v1/orders/{id}/status` | Altera o status de um pedido |
+| GET | `/api/v1/orders/{id}/events` | Histórico do pedido |
 | GET | `/actuator/health` | Verificação de saúde da aplicação |
 
-O serviço de rotação de refresh tokens já possui implementação interna, mas seu endpoint HTTP ainda precisa ser disponibilizado.
+Com exceção do login, da renovação de token e do health check, todos os endpoints exigem o token de acesso no cabeçalho `Authorization: Bearer <token>`. Os dados são sempre filtrados pela organização presente no token. Token sem usuário (`sub`) válido recebe `401`; token sem `organization_id` válido recebe `403`.
+
+### Status dos pedidos
+
+| Código | Exibição | Pode ir para |
+|---|---|---|
+| `pending` | Recebido | `picking`, `cancelled` |
+| `picking` | Em separação | `ready`, `pending`, `cancelled` |
+| `ready` | Pronto para envio | `picking`, `cancelled` |
+| `cancelled` | Cancelado | — |
+
+O cancelamento exige um motivo (`reason`). Cada mudança de status fica registrada no histórico do pedido (`order_events`), com o usuário responsável, o status anterior, o novo status e o motivo.
+
+### Regras de edição e de status
+
+Somente os perfis `admin` e `operator` podem consultar, criar e editar pedidos (inclusive listagem, detalhe e histórico), alterar seus status e consultar ou gerenciar clientes (`/api/v1/customers`). O perfil `driver` recebe `403`. Ele deverá receber os dados de clientes necessários às entregas por endpoints operacionais próprios, que ainda serão criados.
+
+#### Clientes
+
+O cadastro e a edição de clientes recebem somente `name`, `document`, `phone`, `email` e `notes`. O `id` é gerado pelo servidor, a organização vem sempre do token e `status`, `createdAt` e demais campos internos não podem ser enviados pelo corpo. Na edição, o cliente é carregado pelo `id` **e** pela organização do token: cliente de outra organização recebe `404`, sem gravação. A busca por documento usa `POST /api/v1/customers/by-document` para que o CPF/CNPJ não apareça na URL nem em logs de acesso: documento inválido recebe `400`, cliente não encontrado `404` e o perfil `driver` `403`.
+
+Clientes antigos podem ter um documento gravado antes da validação de dígitos. Enquanto o documento não for alterado (mesmo valor, com ou sem máscara), ele é preservado e o restante do cadastro pode ser editado. Um documento novo ou alterado passa pela validação completa. A mesma regra vale para o documento do destinatário do pedido.
+
+Campos com limite de tamanho no banco são validados antes da gravação (por exemplo: nome do cliente e do destinatário até 150 caracteres, estado até 100, país com 2 letras). Valores acima do limite ou obrigatórios ausentes recebem `400` com a mensagem do campo.
+
+CPF e CNPJ, inclusive o CNPJ alfanumérico (12 caracteres alfanuméricos e 2 dígitos verificadores), são aceitos com ou sem máscara. A API remove apenas os separadores (`.`, `-`, `/` e espaços), converte letras para maiúsculas e valida os dígitos verificadores. Documentos inválidos recebem `400`, e documentos já cadastrados recebem `409`, inclusive quando duas gravações simultâneas usam o mesmo documento.
+
+#### Cadastro do cliente x destinatário do pedido
+
+O cadastro do cliente (`customers`) e o destinatário do pedido são dados separados:
+
+- **Destinatário (snapshot do pedido):** nome, CPF/CNPJ (`recipientDocument`), telefone, e-mail e endereço gravados no próprio pedido, como estavam no momento da venda.
+- **Cadastro do cliente:** nunca é alterado por um pedido. Ele só é alterado pela área de clientes (`PUT /api/v1/customers/{id}`).
+
+Na criação, o pedido é vinculado a um cliente de uma destas formas:
+
+1. `customerId`: cliente já cadastrado, associado sem alteração.
+2. Bloco `customer` (`name`, `document`, `phone`, `email`): se já existir um cliente da organização com o mesmo documento, ele é associado sem alteração. Caso contrário, um novo cliente é cadastrado **na mesma transação** do pedido: se o pedido for recusado, o cadastro também é desfeito.
+
+Campos do destinatário não informados na criação são completados com os dados do cliente. O formulário consulta `POST /api/v1/customers/by-document` ao sair do campo de documento para mostrar o cliente já cadastrado. O histórico de criação registra em `changes.customer.created` se o cliente foi cadastrado junto com o pedido (`true`) ou se o pedido foi vinculado a um cliente existente (`false`), sem dados pessoais.
+
+Um `externalOrderId` já usado na mesma origem recebe `409`, tanto na verificação da aplicação quanto em gravações simultâneas detectadas pelo banco.
+
+Na edição, o bloco `customer` não é aceito (`400`). O vínculo com o cliente é mantido e só os dados do destinatário no pedido mudam. Para dados pessoais do destinatário (nome, documento, telefone, e-mail e endereço), o histórico registra apenas **quais campos** mudaram, sem os valores. Dados operacionais (valores e número do pedido) mantêm o valor anterior e o novo. As observações são gravadas normalmente no pedido, mas o histórico exibido pela API informa apenas que foram alteradas (`{"changed": true}`), sem o conteúdo.
+
+Edição e mudança de status bloqueiam o pedido no banco (`SELECT ... FOR UPDATE`), então duas operações simultâneas não sobrescrevem uma à outra.
+
+Sem entregas não canceladas vinculadas ao pedido:
+
+| Status | O que pode ser editado |
+|---|---|
+| Recebido | Produtos, quantidades, cliente vinculado, valores, destinatário (nome, documento, contato, endereço) e observações |
+| Em separação | Somente telefone, e-mail, endereço do destinatário e observações |
+| Pronto para envio | Somente telefone, e-mail, endereço do destinatário e observações |
+| Cancelado | Nada |
+
+Com qualquer entrega não cancelada (`available`, `accepted`, `in_route`, `delivered` ou `failed`), **somente as observações** podem ser editadas, em qualquer status, mesmo que alguns produtos ainda não tenham sido distribuídos e mesmo que se tente trocar o cliente vinculado. Entregas canceladas não bloqueiam. A API informa `hasActiveDeliveries` em cada pedido, e o formulário bloqueia os campos e mostra o motivo.
+
+- A origem do pedido (`source` e `externalOrderId`) não muda depois da criação.
+- Pedidos importados (origem diferente de `manual`) preservam produtos, valores, cliente e **todos os dados do destinatário** (nome, documento, contato e endereço) como recebidos, em qualquer status. Somente as observações podem ser editadas. A preservação dos dados fiscais originais ficará em uma entidade própria de NF-e, ainda não implementada.
+- Os itens são atualizados pelo `id`, sem apagar e recriar. Um item já distribuído em entregas não pode ser removido nem trocado, e sua quantidade não pode ficar abaixo do total distribuído.
+- Com entregas não canceladas, apenas as observações podem ser editadas, porque cada entrega guarda a própria cópia do contato e do endereço.
+- Em separação e pronto para envio, o nome e o CPF/CNPJ do destinatário, os produtos, as quantidades, os valores e o cliente vinculado ficam bloqueados.
+- Descrição e unidade dos itens são preservadas: o formulário reenvia os valores recebidos da API, então editar só as observações ou o contato não altera os itens.
+- Preço unitário zero é aceito (brinde); preço negativo é recusado, e a quantidade deve ser maior que zero.
+- O pedido não pode ser cancelado enquanto tiver entregas não canceladas. Entregas em rota ou concluídas bloqueiam o cancelamento definitivamente.
+- Com entregas não canceladas, o pedido também não pode voltar de etapa.
+- As correções feitas durante a separação ficam no histórico (dados pessoais do destinatário apenas pelo nome do campo).
 
 Os demais módulos da plataforma estão em desenvolvimento.
 

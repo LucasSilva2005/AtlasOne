@@ -126,10 +126,23 @@ record RecipientSnapshot(
                                            String customerPhone, String customerEmail) {
         return new RecipientSnapshot(
                 name != null ? name : customerName,
-                document != null ? document : customerDocument,
+                document != null ? document : validCustomerDocument(customerDocument),
                 phone != null ? phone : customerPhone,
                 email != null ? email : customerEmail,
                 postalCode, street, addressNumber, complement, neighborhood, city, state, countryCode);
+    }
+
+    /**
+     * Documento do cadastro copiado para o pedido: normalizado (sem máscara) quando válido.
+     * Clientes antigos podem ter documento gravado antes da validação; nesse caso o pedido
+     * fica sem documento, sem erro e sem alterar o cadastro do cliente.
+     */
+    private static String validCustomerDocument(String customerDocument) {
+        try {
+            return TaxDocuments.normalize(customerDocument);
+        } catch (IllegalArgumentException exception) {
+            return null;
+        }
     }
 
     RecipientSnapshot withCustomerDefaults(Customer customer) {

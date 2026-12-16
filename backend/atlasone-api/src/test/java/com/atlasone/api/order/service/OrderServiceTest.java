@@ -816,6 +816,58 @@ class OrderServiceTest {
         }
 
         @Test
+        void documentoValidoComMascaraDoClienteEhCopiadoNormalizado() {
+            Customer cliente = customerWithId(CUSTOMER_ID);
+            cliente.setDocument("111.444.777-35");
+            when(customerRepository.findByOrganizationIdAndId(ORG, CUSTOMER_ID)).thenReturn(Optional.of(cliente));
+
+            service.create(ADMIN, requestFromCurrent().recipientDocument(null).build());
+
+            assertThat(savedOrder().getRecipientDocument()).isEqualTo("11144477735");
+            assertThat(cliente.getDocument()).isEqualTo("111.444.777-35");
+        }
+
+        @Test
+        void documentoLegadoInvalidoDoClienteNaoEhCopiadoENaoImpedeOPedido() {
+            Customer cliente = customerWithId(CUSTOMER_ID);
+            cliente.setDocument("123.456.789-00");
+            when(customerRepository.findByOrganizationIdAndId(ORG, CUSTOMER_ID)).thenReturn(Optional.of(cliente));
+
+            service.create(ADMIN, requestFromCurrent().recipientDocument(null).build());
+
+            Order saved = savedOrder();
+            assertThat(saved.getRecipientDocument()).isNull();
+            assertThat(saved.getCustomerId()).isEqualTo(CUSTOMER_ID);
+            // O cadastro do cliente não é alterado.
+            assertThat(cliente.getDocument()).isEqualTo("123.456.789-00");
+        }
+
+        @Test
+        void documentoInformadoNoPedidoTemPrioridadeSobreODoCliente() {
+            Customer cliente = customerWithId(CUSTOMER_ID);
+            cliente.setDocument("123.456.789-00");
+            when(customerRepository.findByOrganizationIdAndId(ORG, CUSTOMER_ID)).thenReturn(Optional.of(cliente));
+
+            service.create(ADMIN, requestFromCurrent().recipientDocument("529.982.247-25").build());
+
+            assertThat(savedOrder().getRecipientDocument()).isEqualTo("52998224725");
+        }
+
+        @Test
+        void documentoInvalidoInformadoNoPedidoContinuaRecusadoMesmoComClienteValido() {
+            Customer cliente = customerWithId(CUSTOMER_ID);
+            cliente.setDocument("111.444.777-35");
+            when(customerRepository.findByOrganizationIdAndId(ORG, CUSTOMER_ID)).thenReturn(Optional.of(cliente));
+
+            assertThatThrownBy(() -> service.create(ADMIN,
+                    requestFromCurrent().recipientDocument("111.444.777-00").build()))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("CPF inválido");
+
+            verify(orderRepository, never()).save(any());
+        }
+
+        @Test
         void falhaNaValidacaoDoPedidoNaoGravaCliente() {
             CustomerResolution novo = resolution(null, "Maria", null, null, null);
             when(customerService.resolveForOrder(eq(ORG), any())).thenReturn(novo);

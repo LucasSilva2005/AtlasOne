@@ -1,7 +1,8 @@
-﻿import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+﻿import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   CalendarDays,
   CheckCircle2,
+  CircleHelp,
   ChevronLeft,
   ChevronRight,
   CircleDollarSign,
@@ -18,18 +19,23 @@ import {
 import './OrdersPage.css'
 
 import {
-  createCustomer,
+  findCustomerByDocument,
   listCustomers,
-  updateCustomer,
   type Customer,
-  type CustomerInput,
+  type CustomerLookup,
 } from '../services/customerService'
+import { ApiError } from '../services/apiError'
 import {
   createOrder,
+  getOrder,
+  listOrderEvents,
   listOrders,
   updateOrder,
+  updateOrderStatus,
   type ApiOrder,
+  type ApiOrderEvent,
   type OrderPayload,
+  type OrderStatusCode,
 } from '../services/orderService'
 
 type OrderStatus =
@@ -37,25 +43,37 @@ type OrderStatus =
   | 'Em separação'
   | 'Pronto para envio'
   | 'Cancelado'
+  | 'Status desconhecido'
 
 type Order = {
   id: string
   customerId: string
+  source: string
   code: string
   customer: string
+  /** Cadastro do cliente vinculado (pode diferir do destinatário gravado no pedido). */
+  masterCustomer: { name: string; document: string | null } | null
   date: string
   total: number
   status: OrderStatus
+  /** Entrega vinculada não cancelada: somente as observações podem ser editadas. */
+  hasActiveDeliveries: boolean
   details?: OrderFormData | null
 }
 
 type OrderItem = {
+  id?: string
   sku: string
   productName: string
+  /** Descrição e unidade não aparecem no formulário, mas são reenviadas como vieram da API. */
+  description: string | null
+  unit: string | null
   quantity: string
   unitPrice: string
   discount: string
 }
+
+type EditableItemField = 'sku' | 'productName' | 'quantity' | 'unitPrice' | 'discount'
 
 type OrderFormData = {
   customer: {
@@ -72,6 +90,7 @@ type OrderFormData = {
     neighborhood: string
     city: string
     state: string
+    countryCode: string
   }
   order: {
     orderNumber: string
@@ -106,6 +125,7 @@ const createEmptyOrderForm = (): OrderFormData => ({
     neighborhood: '',
     city: '',
     state: '',
+    countryCode: 'BR',
   },
   order: {
     orderNumber: '',
@@ -118,6 +138,8 @@ const createEmptyOrderForm = (): OrderFormData => ({
     {
       sku: '',
       productName: '',
+      description: null,
+      unit: null,
       quantity: '1',
       unitPrice: '',
       discount: '0',
@@ -128,19 +150,33 @@ const createEmptyOrderForm = (): OrderFormData => ({
 
 
 // Status gravados pela API -> rótulos exibidos na tela.
-const statusLabels: Record<string, OrderStatus> = {
+const statusLabels: Record<OrderStatusCode, OrderStatus> = {
   pending: 'Recebido',
-  received: 'Recebido',
   picking: 'Em separação',
-  processing: 'Em separação',
   ready: 'Pronto para envio',
-  ready_to_ship: 'Pronto para envio',
   cancelled: 'Cancelado',
-  canceled: 'Cancelado',
 }
 
 const toStatusLabel = (status: string): OrderStatus =>
-  statusLabels[status] ?? 'Recebido'
+  statusLabels[status as OrderStatusCode] ?? 'Status desconhecido'
+
+type StatusAction = {
+  code: Exclude<OrderStatusCode, 'cancelled'>
+  label: string
+}
+
+// Mesmas transições validadas pelo backend (OrderStatus.java).
+// O cancelamento é tratado à parte porque exige motivo.
+const statusActions: Record<OrderStatus, StatusAction[]> = {
+  'Recebido': [{ code: 'picking', label: 'Iniciar separação' }],
+  'Em separação': [
+    { code: 'ready', label: 'Marcar como pronto para envio' },
+    { code: 'pending', label: 'Voltar para Recebido' },
+  ],
+  'Pronto para envio': [{ code: 'picking', label: 'Voltar para separação' }],
+  'Cancelado': [],
+  'Status desconhecido': [],
+}
 
 const toLocalDateKey = (isoDate: string) => {
   const date = new Date(isoDate)
@@ -153,17 +189,29 @@ const toLocalDateKey = (isoDate: string) => {
 const toInputNumber = (value: number | null | undefined) =>
   value == null ? '' : String(value).replace('.', ',')
 
-const onlyDigits = (value: string) => value.replace(/\D/g, '')
-
 const blankToNull = (value: string) => {
   const trimmed = value.trim()
   return trimmed === '' ? null : trimmed
 }
 
+// O cadastro de clientes é restrito a administradores e operadores. Para outros perfis (403),
+// a tela continua funcionando, apenas sem os dados do cadastro (ex.: CPF/CNPJ).
+async function loadCustomersSafely(): Promise<Customer[]> {
+  try {
+    return await listCustomers()
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 403) {
+      return []
+    }
+
+    throw error
+  }
+}
+
 async function fetchOrdersData() {
   const [apiOrders, apiCustomers] = await Promise.all([
     listOrders(),
-    listCustomers(),
+    loadCustomersSafely(),
   ])
 
   const customersById = new Map(
@@ -185,17 +233,24 @@ function toOrder(apiOrder: ApiOrder, customer: Customer | undefined): Order {
   return {
     id: apiOrder.id,
     customerId: apiOrder.customerId,
+    source: apiOrder.source,
     code: apiOrder.orderNumber || `PED-${apiOrder.id.slice(0, 8).toUpperCase()}`,
     customer: customerName,
+    masterCustomer: customer
+      ? { name: customer.name, document: customer.document }
+      : null,
     date: toLocalDateKey(apiOrder.placedAt ?? apiOrder.createdAt),
     total: Number(apiOrder.total),
     status: toStatusLabel(apiOrder.status),
+    hasActiveDeliveries: apiOrder.hasActiveDeliveries === true,
     details: {
+      // Destinatário: somente o snapshot gravado no pedido, sem completar com o cadastro,
+      // para que salvar o formulário não altere dados que o usuário não editou.
       customer: {
-        name: customerName,
-        phone: apiOrder.recipientPhone ?? customer?.phone ?? '',
-        email: apiOrder.recipientEmail ?? customer?.email ?? '',
-        document: customer?.document ?? '',
+        name: apiOrder.recipientName ?? '',
+        phone: apiOrder.recipientPhone ?? '',
+        email: apiOrder.recipientEmail ?? '',
+        document: apiOrder.recipientDocument ?? '',
       },
       address: {
         postalCode: apiOrder.postalCode ?? '',
@@ -205,6 +260,7 @@ function toOrder(apiOrder: ApiOrder, customer: Customer | undefined): Order {
         neighborhood: apiOrder.neighborhood ?? '',
         city: apiOrder.city ?? '',
         state: apiOrder.state ?? '',
+        countryCode: apiOrder.countryCode ?? 'BR',
       },
       order: {
         orderNumber: apiOrder.orderNumber ?? '',
@@ -214,8 +270,11 @@ function toOrder(apiOrder: ApiOrder, customer: Customer | undefined): Order {
         notes: apiOrder.notes ?? '',
       },
       items: apiOrder.items.map((item) => ({
+        id: item.id,
         sku: item.sku ?? '',
         productName: item.productName,
+        description: item.description,
+        unit: item.unit,
         quantity: String(item.quantity),
         unitPrice: toInputNumber(item.unitPrice),
         discount: toInputNumber(item.discount),
@@ -240,6 +299,53 @@ const currency = (value: number) =>
     currency: 'BRL',
   })
 
+/** Número digitado (aceita vírgula decimal), ou null quando vazio ou inválido. */
+const parseAmount = (value: string): number | null => {
+  const trimmed = value.trim()
+
+  if (trimmed === '') {
+    return null
+  }
+
+  const parsed = Number(
+    trimmed.includes(',') ? trimmed.replace(/\./g, '').replace(',', '.') : trimmed,
+  )
+
+  return Number.isFinite(parsed) ? parsed : null
+}
+
+/**
+ * Produtos preenchidos: quantidade maior que zero e preço unitário informado, que pode ser 0
+ * (brinde), mas não negativo. Retorna a mensagem do primeiro problema, ou null.
+ */
+function validateItems(items: OrderItem[]): string | null {
+  const filled = items.filter((item) => item.productName.trim() !== '')
+
+  if (filled.length === 0) {
+    return 'Adicione pelo menos um produto.'
+  }
+
+  for (const item of filled) {
+    const name = item.productName.trim()
+    const quantity = parseAmount(item.quantity)
+    const unitPrice = parseAmount(item.unitPrice)
+
+    if (quantity === null || quantity <= 0) {
+      return `A quantidade de "${name}" deve ser maior que zero.`
+    }
+
+    if (unitPrice === null) {
+      return `Informe o preço unitário de "${name}" (pode ser 0).`
+    }
+
+    if (unitPrice < 0) {
+      return `O preço unitário de "${name}" não pode ser negativo.`
+    }
+  }
+
+  return null
+}
+
 const parseMoney = (value: string): number => {
   const normalized = value.trim().includes(',')
     ? value.trim().replace(/\./g, '').replace(',', '.')
@@ -253,12 +359,103 @@ const parseMoney = (value: string): number => {
 const formatDate = (value: string) =>
   new Date(`${value}T12:00:00`).toLocaleDateString('pt-BR')
 
+const formatDateTime = (isoDate: string) =>
+  new Date(isoDate).toLocaleString('pt-BR', {
+    dateStyle: 'short',
+    timeStyle: 'short',
+  })
+
+const historyFieldLabels: Record<string, string> = {
+  order_number: 'Número do pedido',
+  placed_at: 'Data do pedido',
+  shipping_cost: 'Frete',
+  discount: 'Desconto',
+  // Eventos antigos, gravados antes de o histórico guardar só os nomes dos campos pessoais.
+  recipient_name: 'Destinatário',
+  recipient_phone: 'Telefone',
+  recipient_email: 'E-mail',
+  recipient_document: 'CPF/CNPJ do destinatário',
+  postal_code: 'CEP',
+  street: 'Rua',
+  address_number: 'Número',
+  complement: 'Complemento',
+  neighborhood: 'Bairro',
+  city: 'Cidade',
+  state: 'UF',
+  country_code: 'País',
+  notes: 'Observações',
+}
+
+const historyValue = (value: unknown) =>
+  value === null || value === undefined || value === '' ? '—' : String(value)
+
+// Converte o metadata.changes de um evento em linhas legíveis.
+const customerFieldLabels: Record<string, string> = {
+  name: 'nome',
+  document: 'CPF/CNPJ',
+  phone: 'telefone',
+  email: 'e-mail',
+  address: 'endereço',
+}
+
+const fieldNames = (value: unknown) =>
+  Array.isArray(value)
+    ? value.map((name) => customerFieldLabels[String(name)] ?? String(name)).join(', ')
+    : ''
+
+function describeChanges(changes: Record<string, unknown> | null | undefined): string[] {
+  if (!changes || typeof changes !== 'object') {
+    return []
+  }
+
+  return Object.entries(changes).map(([field, value]) => {
+    const change = (value ?? {}) as Record<string, unknown>
+
+    // Dados pessoais do destinatário: o histórico guarda só quais campos mudaram.
+    if (field === 'recipient') {
+      return `Dados do destinatário alterados: ${fieldNames(change.fields) || '—'}`
+    }
+
+    // Eventos antigos, de quando a edição do pedido também alterava o cadastro do cliente.
+    if (field === 'customer') {
+      if (change.created === true) {
+        return 'Cliente cadastrado junto com o pedido'
+      }
+
+      // Criação de pedido vinculada a um cliente que já existia (o cadastro não muda).
+      if (change.created === false) {
+        return 'Pedido vinculado a um cliente já cadastrado'
+      }
+
+      return `Cadastro do cliente atualizado: ${fieldNames(change.fields) || '—'}`
+    }
+
+    if (field === 'items') {
+      return `Produtos: ${historyValue(change.added)} incluído(s), ${historyValue(change.updated)} alterado(s), ${historyValue(change.removed)} removido(s)`
+    }
+
+    if (field === 'customer_id') {
+      return 'Cliente do pedido alterado'
+    }
+
+    const label = historyFieldLabels[field] ?? field
+
+    // Dados pessoais de eventos antigos: a API informa só que houve alteração, sem valores.
+    if (change.changed === true && !('from' in change) && !('to' in change)) {
+      return `${label}: alterado`
+    }
+
+    return `${label}: ${historyValue(change.from)} → ${historyValue(change.to)}`
+  })
+}
+
 function StatusBadge({ status }: { status: OrderStatus }) {
   const icons = {
     'Recebido': Clock3,
     'Em separação': Package,
     'Pronto para envio': CheckCircle2,
     'Cancelado': XCircle,
+    'Status desconhecido': CircleHelp,
   }
 
   const Icon = icons[status]
@@ -280,6 +477,21 @@ export default function OrdersPage() {
   const [loadError, setLoadError] = useState('')
   const [saving, setSaving] = useState(false)
   const [formError, setFormError] = useState('')
+  // Cliente já cadastrado encontrado pelo documento digitado (somente na criação).
+  const [matchedCustomer, setMatchedCustomer] = useState<CustomerLookup | null>(null)
+  const [documentMessage, setDocumentMessage] = useState('')
+  // Controle das consultas por documento: cada consulta recebe um número de sequência.
+  // Só a consulta mais recente, e somente se o documento no campo ainda for o consultado,
+  // pode alterar o formulário. Trocar, limpar o documento ou fechar o formulário invalida
+  // as consultas em andamento.
+  const documentLookupRef = useRef({ sequence: 0, document: '' })
+  const [statusSaving, setStatusSaving] = useState(false)
+  const [statusError, setStatusError] = useState('')
+  const [cancelMode, setCancelMode] = useState(false)
+  const [cancelReason, setCancelReason] = useState('')
+  const [events, setEvents] = useState<ApiOrderEvent[]>([])
+  const [eventsLoading, setEventsLoading] = useState(false)
+  const [eventsError, setEventsError] = useState('')
   const [search, setSearch] = useState('')
   const [activeFilter, setActiveFilter] = useState<Filter>('Todos')
   const [currentPage, setCurrentPage] = useState(1)
@@ -323,7 +535,7 @@ export default function OrdersPage() {
 
   function handleItemChange(
     index: number,
-    field: keyof OrderItem,
+    field: EditableItemField,
     value: string,
   ) {
     setOrderForm((previous) => ({
@@ -344,6 +556,8 @@ export default function OrdersPage() {
         {
           sku: '',
           productName: '',
+          description: null,
+          unit: null,
           quantity: '1',
           unitPrice: '',
           discount: '0',
@@ -521,9 +735,113 @@ export default function OrdersPage() {
     setSelectedOrder(order)
     setEditingOrder(true)
     setFormError('')
+    invalidateDocumentLookup('')
     setCepMessage('')
     setCepLoading(false)
     setModalOpen(true)
+  }
+
+  function resetStatusControls() {
+    setStatusError('')
+    setCancelMode(false)
+    setCancelReason('')
+  }
+
+  async function loadEvents(orderId: string) {
+    setEventsLoading(true)
+    setEventsError('')
+
+    try {
+      setEvents(await listOrderEvents(orderId))
+    } catch (error) {
+      setEvents([])
+      setEventsError(
+        error instanceof Error
+          ? error.message
+          : 'Não foi possível carregar o histórico do pedido.',
+      )
+    } finally {
+      setEventsLoading(false)
+    }
+  }
+
+  function replaceOrder(apiOrder: ApiOrder) {
+    const customer = customers.find(
+      (current) => current.id === apiOrder.customerId,
+    )
+    const order = toOrder(apiOrder, customer)
+
+    setOrders((previous) =>
+      previous.map((current) => (current.id === order.id ? order : current)),
+    )
+    setSelectedOrder((current) => (current?.id === order.id ? order : current))
+
+    return order
+  }
+
+  // Após uma falha, busca o estado real do pedido: outro usuário pode ter alterado o status.
+  async function refreshOrder(orderId: string) {
+    try {
+      replaceOrder(await getOrder(orderId))
+    } catch {
+      // Mantém a mensagem de erro original; a lista pode ser recarregada pela página.
+    }
+
+    void loadEvents(orderId)
+  }
+
+  function openOrderDetails(order: Order) {
+    resetStatusControls()
+    setEvents([])
+    setSelectedOrder(order)
+    setEditingOrder(false)
+    void loadEvents(order.id)
+  }
+
+  function closeOrderDetails() {
+    if (statusSaving) {
+      return
+    }
+
+    resetStatusControls()
+    setSelectedOrder(null)
+  }
+
+  async function handleChangeStatus(status: OrderStatusCode, reason?: string) {
+    if (!selectedOrder || statusSaving) {
+      return
+    }
+
+    if (status === 'cancelled' && !reason?.trim()) {
+      setStatusError('Informe o motivo do cancelamento.')
+      return
+    }
+
+    setStatusSaving(true)
+    setStatusError('')
+
+    try {
+      const savedOrder = await updateOrderStatus(
+        selectedOrder.id,
+        status,
+        reason?.trim(),
+      )
+
+      replaceOrder(savedOrder)
+      setCancelMode(false)
+      setCancelReason('')
+      void loadEvents(savedOrder.id)
+    } catch (error) {
+      setStatusError(
+        error instanceof Error
+          ? error.message
+          : 'Não foi possível alterar o status do pedido.',
+      )
+      setCancelMode(false)
+      await refreshOrder(selectedOrder.id)
+    } finally {
+      setStatusSaving(false)
+    }
   }
 
   function openCreateModal() {
@@ -531,6 +849,7 @@ export default function OrdersPage() {
     setSelectedOrder(null)
     setEditingOrder(false)
     setFormError('')
+    invalidateDocumentLookup('')
     setCepMessage('')
     setCepLoading(false)
     setModalOpen(true)
@@ -544,40 +863,134 @@ export default function OrdersPage() {
     setModalOpen(false)
     setEditingOrder(false)
     setFormError('')
+    invalidateDocumentLookup('')
   }
 
-  async function resolveCustomerId(existingCustomerId?: string) {
-    const input: CustomerInput = {
-      name: orderForm.customer.name.trim(),
-      document: blankToNull(onlyDigits(orderForm.customer.document)),
-      phone: blankToNull(orderForm.customer.phone),
-      email: blankToNull(orderForm.customer.email),
+  // Entrega vinculada não cancelada: somente as observações podem ser editadas
+  // (mesmo que algum produto ainda não tenha sido distribuído).
+  const activeDeliveriesLock =
+    editingOrder && selectedOrder !== null && selectedOrder.hasActiveDeliveries
+
+  // Edição restrita: produtos, valores e cliente bloqueados.
+  const restrictedEdit =
+    editingOrder &&
+    selectedOrder !== null &&
+    (selectedOrder.status !== 'Recebido' ||
+      selectedOrder.source !== 'manual' ||
+      selectedOrder.hasActiveDeliveries)
+
+  // Pedido importado ou com entrega ativa: destinatário e endereço não podem ser alterados.
+  const recipientLocked =
+    editingOrder &&
+    selectedOrder !== null &&
+    (selectedOrder.source !== 'manual' || selectedOrder.hasActiveDeliveries)
+
+  // Em separação ou pronto para envio: nome e CPF/CNPJ do destinatário ficam bloqueados;
+  // telefone, e-mail, endereço e observações continuam editáveis.
+  const recipientIdentityLocked =
+    recipientLocked ||
+    (editingOrder && selectedOrder !== null && selectedOrder.status !== 'Recebido')
+
+  const activeDeliveriesMessage =
+    'Este pedido possui entregas vinculadas que não foram canceladas. Apenas as observações podem ser editadas.'
+
+  // Ao sair do campo de documento (criação): procura o cliente já cadastrado.
+  // O cadastro encontrado não é alterado; ele só completa os campos vazios do destinatário.
+  function invalidateDocumentLookup(currentDocument: string) {
+    documentLookupRef.current = {
+      sequence: documentLookupRef.current.sequence + 1,
+      document: currentDocument.trim(),
+    }
+    setMatchedCustomer(null)
+    setDocumentMessage('')
+  }
+
+  async function handleDocumentBlur() {
+    if (editingOrder) {
+      return
     }
 
-    const sameDocument = input.document
-      ? customers.find(
-          (customer) => onlyDigits(customer.document ?? '') === input.document,
-        )
-      : undefined
+    const document = orderForm.customer.document.trim()
+    const sequence = documentLookupRef.current.sequence + 1
 
-    // Na edição, mantém o cliente atual, a menos que o documento aponte para outro cliente.
-    const targetId = sameDocument?.id ?? existingCustomerId
+    documentLookupRef.current = { sequence, document }
 
-    const saved = targetId
-      ? await updateCustomer(targetId, input)
-      : await createCustomer(input)
+    if (!document) {
+      setMatchedCustomer(null)
+      setDocumentMessage('')
+      return
+    }
 
-    setCustomers((previous) => [
-      ...previous.filter((customer) => customer.id !== saved.id),
-      saved,
-    ])
+    // Verdadeiro somente se nenhuma consulta mais nova começou e o campo não mudou.
+    const isCurrentLookup = () =>
+      documentLookupRef.current.sequence === sequence &&
+      documentLookupRef.current.document === document
 
-    return saved
+    try {
+      const found = await findCustomerByDocument(document)
+
+      if (!isCurrentLookup()) {
+        return
+      }
+
+      setMatchedCustomer(found)
+
+      if (!found) {
+        setDocumentMessage('Nenhum cliente com este documento. Um novo cadastro será criado com os dados abaixo.')
+        return
+      }
+
+      setDocumentMessage('')
+      setOrderForm((previous) =>
+        previous.customer.document.trim() !== document
+          ? previous
+          : {
+              ...previous,
+              customer: {
+                ...previous.customer,
+                name: previous.customer.name || found.name,
+                phone: previous.customer.phone || (found.phone ?? ''),
+                email: previous.customer.email || (found.email ?? ''),
+              },
+            },
+      )
+    } catch (error) {
+      if (!isCurrentLookup()) {
+        return
+      }
+
+      setMatchedCustomer(null)
+      setDocumentMessage(
+        error instanceof ApiError && error.status === 403
+          ? ''
+          : error instanceof Error
+            ? error.message
+            : 'Não foi possível consultar o documento.',
+      )
+    }
   }
 
-  function buildOrderPayload(customerId: string): OrderPayload {
+  // Criação: cliente encontrado é vinculado por id; senão, o bloco "customer" cadastra um
+  // cliente novo na mesma transação do pedido. Edição: o vínculo é mantido e o cadastro do
+  // cliente nunca é enviado; o formulário altera apenas os dados do destinatário no pedido.
+  function buildOrderPayload(): OrderPayload {
+    const isEditing = editingOrder && selectedOrder !== null
+
+    const customerId = isEditing
+      ? selectedOrder.customerId
+      : matchedCustomer?.id ?? null
+
     return {
       customerId,
+      customer: customerId
+        ? null
+        : {
+            name: orderForm.customer.name.trim(),
+            // Enviado como digitado: a API normaliza e valida CPF/CNPJ (inclusive alfanumérico).
+            document: blankToNull(orderForm.customer.document),
+            phone: blankToNull(orderForm.customer.phone),
+            email: blankToNull(orderForm.customer.email),
+          },
       source: orderForm.order.source || 'manual',
       orderNumber: blankToNull(orderForm.order.orderNumber),
       shippingCost: Math.max(0, parseMoney(orderForm.order.shippingCost)),
@@ -585,6 +998,7 @@ export default function OrdersPage() {
       recipientName: blankToNull(orderForm.customer.name),
       recipientPhone: blankToNull(orderForm.customer.phone),
       recipientEmail: blankToNull(orderForm.customer.email),
+      recipientDocument: blankToNull(orderForm.customer.document),
       postalCode: blankToNull(orderForm.address.postalCode),
       street: blankToNull(orderForm.address.street),
       addressNumber: blankToNull(orderForm.address.number),
@@ -592,15 +1006,18 @@ export default function OrdersPage() {
       neighborhood: blankToNull(orderForm.address.neighborhood),
       city: blankToNull(orderForm.address.city),
       state: blankToNull(orderForm.address.state),
+      countryCode: blankToNull(orderForm.address.countryCode),
       notes: blankToNull(orderForm.order.notes),
       items: orderForm.items
         .filter((item) => item.productName.trim() !== '')
         .map((item, index) => ({
+          id: item.id ?? null,
           sku: blankToNull(item.sku),
           productName: item.productName.trim(),
-          description: null,
+          // Reenvia os valores originais: trocar por null contaria como alteração do produto.
+          description: item.description ?? null,
           quantity: parseMoney(item.quantity),
-          unit: null,
+          unit: item.unit ?? null,
           unitPrice: Math.max(0, parseMoney(item.unitPrice)),
           discount: Math.max(0, parseMoney(item.discount)),
           position: index + 1,
@@ -617,21 +1034,15 @@ export default function OrdersPage() {
 
     const customerName = orderForm.customer.name.trim()
 
-    const hasValidItem = orderForm.items.some((item) => {
-      return (
-        item.productName.trim() !== '' &&
-        parseMoney(item.quantity) > 0 &&
-        parseMoney(item.unitPrice) > 0
-      )
-    })
-
-    if (!customerName) {
-      setFormError('Informe o nome do cliente.')
+    if (!customerName && !recipientLocked) {
+      setFormError('Informe o nome do destinatário.')
       return
     }
 
-    if (!hasValidItem || orderTotal <= 0) {
-      setFormError('Adicione pelo menos um produto com quantidade e preço.')
+    const itemError = validateItems(orderForm.items)
+
+    if (itemError) {
+      setFormError(itemError)
       return
     }
 
@@ -641,16 +1052,20 @@ export default function OrdersPage() {
     setFormError('')
 
     try {
-      const customer = await resolveCustomerId(
-        isEditing ? selectedOrder.customerId : undefined,
-      )
-
-      const payload = buildOrderPayload(customer.id)
+      const payload = buildOrderPayload()
 
       const savedOrder = isEditing
         ? await updateOrder(selectedOrder.id, payload)
         : await createOrder(payload)
 
+      // Um cliente novo pode ter sido cadastrado junto com o pedido.
+      // O pedido já foi salvo: uma falha aqui não deve aparecer como erro do pedido.
+      const updatedCustomers = await loadCustomersSafely().catch(() => customers)
+      setCustomers(updatedCustomers)
+
+      const customer = updatedCustomers.find(
+        (current) => current.id === savedOrder.customerId,
+      )
       const order = toOrder(savedOrder, customer)
 
       setOrders((previous) =>
@@ -663,6 +1078,7 @@ export default function OrdersPage() {
 
       if (isEditing) {
         setSelectedOrder(order)
+        void loadEvents(order.id)
       } else {
         setActiveFilter('Todos')
         setSearch('')
@@ -680,6 +1096,10 @@ export default function OrdersPage() {
           ? error.message
           : 'Não foi possível salvar o pedido.',
       )
+
+      if (isEditing) {
+        await refreshOrder(selectedOrder.id)
+      }
     } finally {
       setSaving(false)
     }
@@ -796,10 +1216,7 @@ export default function OrdersPage() {
                 <tr
                   key={order.id}
                   className="order-row-clickable"
-                  onClick={() => {
-                    setSelectedOrder(order)
-                    setEditingOrder(false)
-                  }}
+                  onClick={() => openOrderDetails(order)}
                 >
                   <td>
                     <span className="order-code">{order.code}</span>
@@ -923,8 +1340,25 @@ export default function OrdersPage() {
             <form onSubmit={handleSubmitOrder}>
               {/* DADOS DO CLIENTE */}
               <section className="form-section">
-                <h3 className="form-section-title">Dados do cliente</h3>
+                <h3 className="form-section-title">Destinatário</h3>
 
+                {activeDeliveriesLock ? (
+                  <p className="form-locked-note">{activeDeliveriesMessage}</p>
+                ) : recipientLocked ? (
+                  <p className="form-locked-note">
+                    Pedido importado: destinatário e endereço são preservados como recebidos e não podem ser alterados.
+                  </p>
+                ) : recipientIdentityLocked ? (
+                  <p className="form-locked-note">
+                    Com o pedido em {selectedOrder?.status}, o nome e o CPF/CNPJ do destinatário não podem ser alterados. Corrija apenas telefone, e-mail, endereço e observações.
+                  </p>
+                ) : editingOrder ? (
+                  <p className="form-hint">
+                    Estes dados valem só para este pedido. O cadastro do cliente não é alterado.
+                  </p>
+                ) : null}
+
+                <fieldset className="form-lock" disabled={recipientLocked}>
                 <div className="form-grid">
                   <div className="form-field form-field-full">
                     <label htmlFor="order-customer">Nome completo</label>
@@ -941,7 +1375,8 @@ export default function OrdersPage() {
                         }))
                       }
                       placeholder="Ex.: Maria Oliveira"
-                      required
+                      required={!recipientLocked}
+                      disabled={recipientIdentityLocked}
                     />
                   </div>
 
@@ -969,7 +1404,8 @@ export default function OrdersPage() {
                     <input
                       id="order-document"
                       value={orderForm.customer.document}
-                      onChange={(event) =>
+                      onChange={(event) => {
+                        invalidateDocumentLookup(event.target.value)
                         setOrderForm((previous) => ({
                           ...previous,
                           customer: {
@@ -977,10 +1413,27 @@ export default function OrdersPage() {
                             document: event.target.value,
                           },
                         }))
-                      }
-                      placeholder="Documento do cliente"
+                      }}
+                      onBlur={() => void handleDocumentBlur()}
+                      placeholder="CPF ou CNPJ (com ou sem máscara)"
+                      disabled={recipientIdentityLocked}
                     />
+
+                    {documentMessage && (
+                      <small className="document-feedback">{documentMessage}</small>
+                    )}
                   </div>
+
+                  {matchedCustomer && (
+                    <div className="form-field form-field-full">
+                      <div className="matched-customer" role="status">
+                        <strong>Cliente já cadastrado: {matchedCustomer.name}</strong>
+                        <span>
+                          O pedido será vinculado a este cadastro, sem alterá-lo. Os dados abaixo valem só para este pedido.
+                        </span>
+                      </div>
+                    </div>
+                  )}
 
                   <div className="form-field form-field-full">
                     <label htmlFor="order-email">E-mail</label>
@@ -1001,12 +1454,14 @@ export default function OrdersPage() {
                     />
                   </div>
                 </div>
+                </fieldset>
               </section>
 
               {/* ENDEREÇO DE ENTREGA */}
               <section className="form-section">
                 <h3 className="form-section-title">Endereço de entrega</h3>
 
+                <fieldset className="form-lock" disabled={recipientLocked}>
                 <div className="form-grid">
                   <div className="form-field">
                     <label htmlFor="order-postal-code">CEP</label>
@@ -1145,11 +1600,24 @@ export default function OrdersPage() {
                     />
                   </div>
                 </div>
+                </fieldset>
               </section>
 
               {/* PRODUTOS DO PEDIDO */}
               <section className="form-section">
                 <h3 className="form-section-title">Produtos do pedido</h3>
+
+                {restrictedEdit && (
+                  <p className="form-locked-note">
+                    {activeDeliveriesLock
+                      ? activeDeliveriesMessage
+                      : selectedOrder?.source !== 'manual'
+                      ? 'Pedido importado: produtos, valores e cliente seguem o documento de origem e não podem ser alterados. Apenas as observações podem ser editadas.'
+                      : `Com o pedido em ${selectedOrder?.status}, produtos, quantidades, valores e cliente não podem ser alterados. Corrija apenas telefone, e-mail, endereço e observações.`}
+                  </p>
+                )}
+
+                <fieldset className="form-lock" disabled={restrictedEdit}>
 
                 {orderForm.items.map((item, index) => {
                   const itemTotal = Math.max(
@@ -1207,7 +1675,7 @@ export default function OrdersPage() {
                             onChange={(event) =>
                               handleItemChange(index, 'unitPrice', event.target.value)
                             }
-                            placeholder="Ex.: 150,00"
+                            placeholder="Ex.: 150,00 (0 para brinde)"
                             inputMode="decimal"
                           />
                         </div>
@@ -1247,12 +1715,14 @@ export default function OrdersPage() {
                   <Plus size={16} />
                   Adicionar produto
                 </button>
+                </fieldset>
               </section>
 
               {/* VALORES DO PEDIDO */}
               <section className="form-section">
                 <h3 className="form-section-title">Frete e descontos</h3>
 
+                <fieldset className="form-lock" disabled={restrictedEdit}>
                 <div className="form-grid">
                   <div className="form-field">
                     <label>Frete (R$)</label>
@@ -1288,6 +1758,7 @@ export default function OrdersPage() {
                     />
                   </div>
                 </div>
+                </fieldset>
 
                 <div className="order-total-summary">
                   <p>Subtotal dos produtos: <strong>{currency(subtotal)}</strong></p>
@@ -1297,9 +1768,36 @@ export default function OrdersPage() {
                 </div>
               </section>
 
+              {/* OBSERVAÇÕES */}
+              <section className="form-section">
+                <h3 className="form-section-title">Observações</h3>
+
+                <div className="form-field form-field-full">
+                  <label htmlFor="order-notes">Observações do pedido</label>
+                  <textarea
+                    id="order-notes"
+                    className="form-textarea"
+                    rows={3}
+                    value={orderForm.order.notes}
+                    onChange={(event) =>
+                      setOrderForm((previous) => ({
+                        ...previous,
+                        order: {
+                          ...previous.order,
+                          notes: event.target.value,
+                        },
+                      }))
+                    }
+                    placeholder="Ex.: entregar no período da tarde"
+                  />
+                </div>
+              </section>
+
               <div className="order-modal-note">
                 <Clock3 size={16} />
-                O pedido será criado com o status Recebido. Nenhuma entrega será criada automaticamente.
+                {editingOrder
+                  ? 'As alterações ficam registradas no histórico do pedido. Pedidos com entregas vinculadas aceitam apenas mudanças nas observações.'
+                  : 'O pedido será criado com o status Recebido. Nenhuma entrega será criada automaticamente.'}
               </div>
 
               {formError && (
@@ -1350,7 +1848,7 @@ export default function OrdersPage() {
                 type="button"
                 className="modal-close"
                 aria-label="Fechar detalhes"
-                onClick={() => setSelectedOrder(null)}
+                onClick={closeOrderDetails}
               >
                 <X size={20} />
               </button>
@@ -1369,17 +1867,113 @@ export default function OrdersPage() {
                 </div>
               </section>
 
+              <section className="detail-section">
+                <h3>Andamento do pedido</h3>
+
+                {selectedOrder.status === 'Cancelado' ? (
+                  <p className="status-hint">
+                    Este pedido foi cancelado e não pode mais ser alterado.
+                  </p>
+                ) : selectedOrder.status === 'Status desconhecido' ? (
+                  <p className="status-hint">
+                    O status gravado para este pedido não é reconhecido pelo sistema.
+                    Alterações ficam bloqueadas até a correção do status.
+                  </p>
+                ) : cancelMode ? (
+                  <div className="status-cancel-box">
+                    <label htmlFor="cancel-reason">Motivo do cancelamento</label>
+                    <textarea
+                      id="cancel-reason"
+                      value={cancelReason}
+                      onChange={(event) => setCancelReason(event.target.value)}
+                      placeholder="Ex.: cliente desistiu da compra"
+                      rows={3}
+                      disabled={statusSaving}
+                      autoFocus
+                    />
+
+                    <div className="status-actions">
+                      <button
+                        type="button"
+                        className="cancel-order-button"
+                        disabled={statusSaving}
+                        onClick={() => {
+                          setCancelMode(false)
+                          setCancelReason('')
+                          setStatusError('')
+                        }}
+                      >
+                        Voltar
+                      </button>
+
+                      <button
+                        type="button"
+                        className="status-danger-button"
+                        disabled={statusSaving || !cancelReason.trim()}
+                        onClick={() => void handleChangeStatus('cancelled', cancelReason)}
+                      >
+                        {statusSaving ? 'Cancelando...' : 'Confirmar cancelamento'}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="status-actions">
+                    {statusActions[selectedOrder.status].map((action) => (
+                      <button
+                        key={action.code}
+                        type="button"
+                        className="status-action-button"
+                        disabled={statusSaving}
+                        onClick={() => void handleChangeStatus(action.code)}
+                      >
+                        {action.label}
+                      </button>
+                    ))}
+
+                    <button
+                      type="button"
+                      className="status-danger-button"
+                      disabled={statusSaving}
+                      onClick={() => {
+                        setCancelMode(true)
+                        setStatusError('')
+                      }}
+                    >
+                      Cancelar pedido
+                    </button>
+                  </div>
+                )}
+
+                {statusError && (
+                  <div className="order-form-error" role="alert">
+                    {statusError}
+                  </div>
+                )}
+              </section>
+
               {selectedOrder.details ? (
                 <>
                   <section className="detail-section">
-                    <h3>Contato do cliente</h3>
+                    <h3>Destinatário do pedido</h3>
 
                     <div className="detail-grid">
+                      <p><span>Nome</span><strong>{selectedOrder.details.customer.name || 'Não informado'}</strong></p>
                       <p><span>Telefone / WhatsApp</span><strong>{selectedOrder.details.customer.phone || 'Não informado'}</strong></p>
                       <p><span>E-mail</span><strong>{selectedOrder.details.customer.email || 'Não informado'}</strong></p>
                       <p><span>CPF / CNPJ</span><strong>{selectedOrder.details.customer.document || 'Não informado'}</strong></p>
                     </div>
                   </section>
+
+                  {selectedOrder.masterCustomer && (
+                    <section className="detail-section">
+                      <h3>Cadastro do cliente</h3>
+
+                      <div className="detail-grid">
+                        <p><span>Nome</span><strong>{selectedOrder.masterCustomer.name}</strong></p>
+                        <p><span>CPF / CNPJ</span><strong>{selectedOrder.masterCustomer.document || 'Não informado'}</strong></p>
+                      </div>
+                    </section>
+                  )}
 
                   <section className="detail-section">
                     <h3>Endereço de entrega</h3>
@@ -1424,13 +2018,65 @@ export default function OrdersPage() {
                   Este pedido não possui informações detalhadas.
                 </p>
               )}
+
+              <section className="detail-section">
+                <h3>Histórico</h3>
+
+                {eventsLoading && <p className="status-hint">Carregando histórico...</p>}
+
+                {!eventsLoading && eventsError && (
+                  <p className="status-hint">{eventsError}</p>
+                )}
+
+                {!eventsLoading && !eventsError && events.length === 0 && (
+                  <p className="status-hint">Nenhum registro no histórico.</p>
+                )}
+
+                {!eventsLoading && !eventsError && events.length > 0 && (
+                  <ol className="order-history">
+                    {[...events].reverse().map((historyEvent) => {
+                      const changeLines = describeChanges(historyEvent.changes)
+                      const performedBy = historyEvent.performedBy
+
+                      return (
+                        <li key={historyEvent.id} className="order-history-item">
+                          <div className="order-history-heading">
+                            <strong>{historyEvent.title}</strong>
+                            <span>{formatDateTime(historyEvent.occurredAt)}</span>
+                          </div>
+
+                          {historyEvent.description && (
+                            <p>Motivo: {historyEvent.description}</p>
+                          )}
+
+                          {changeLines.length > 0 && (
+                            <ul>
+                              {changeLines.map((line) => (
+                                <li key={line}>{line}</li>
+                              ))}
+                            </ul>
+                          )}
+
+                          {performedBy && (
+                            <small>
+                              Responsável:{' '}
+                              {performedBy.name ?? `usuário ${performedBy.userId}`}
+                            </small>
+                          )}
+                        </li>
+                      )
+                    })}
+                  </ol>
+                )}
+              </section>
             </div>
 
             <div className="order-detail-actions">
               <button
                 type="button"
                 className="cancel-order-button"
-                onClick={() => setSelectedOrder(null)}
+                onClick={closeOrderDetails}
+                disabled={statusSaving}
               >
                 Fechar
               </button>
@@ -1438,7 +2084,12 @@ export default function OrdersPage() {
               <button
                 type="button"
                 className="confirm-order-button"
-                disabled={!selectedOrder.details}
+                disabled={
+                  !selectedOrder.details ||
+                  selectedOrder.status === 'Cancelado' ||
+                  selectedOrder.status === 'Status desconhecido' ||
+                  statusSaving
+                }
                 onClick={() => handleEditOrder(selectedOrder)}
               >
                 Editar pedido

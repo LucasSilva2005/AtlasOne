@@ -967,3 +967,202 @@
     border-radius: 8px;
     font-size: 0.875rem;
 }
+
+/* Andamento do pedido (alteração de status) */
+.status-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+.status-action-button,
+.status-danger-button {
+    padding: 11px 15px;
+    border-radius: 8px;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background 0.2s, border-color 0.2s;
+}
+
+.status-action-button {
+    color: #fff;
+    background: rgba(8, 123, 255, 0.18);
+    border: 1px solid rgba(8, 123, 255, 0.45);
+}
+
+.status-action-button:hover:not(:disabled) {
+    background: rgba(8, 123, 255, 0.3);
+}
+
+.status-danger-button {
+    color: #ffb4b4;
+    background: rgba(255, 77, 77, 0.1);
+    border: 1px solid rgba(255, 77, 77, 0.35);
+}
+
+.status-danger-button:hover:not(:disabled) {
+    background: rgba(255, 77, 77, 0.2);
+}
+
+.status-action-button:disabled,
+.status-danger-button:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.status-cancel-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.status-cancel-box label {
+    color: #9bb2cd;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.status-cancel-box textarea {
+    width: 100%;
+    padding: 10px 12px;
+    color: #fff;
+    background: #0d1c30;
+    border: 1px solid #304660;
+    border-radius: 8px;
+    font: inherit;
+    font-size: 13px;
+    resize: vertical;
+}
+
+.status-cancel-box textarea:focus {
+    outline: none;
+    border-color: #087bff;
+}
+
+.status-hint {
+    color: #9bb2cd;
+    font-size: 13px;
+}
+
+/* Status não reconhecido pelo sistema */
+.status-status-desconhecido {
+    color: #c9d3df;
+    background: rgba(201, 211, 223, 0.12);
+}
+
+/* Campos bloqueados conforme o status do pedido */
+.form-lock {
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+.form-lock:disabled input,
+.form-lock:disabled button {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.form-field input:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.form-locked-note {
+    margin-bottom: 12px;
+    padding: 10px 12px;
+    color: #ffd59a;
+    background: rgba(255, 170, 0, 0.08);
+    border: 1px solid rgba(255, 170, 0, 0.25);
+    border-radius: 8px;
+    font-size: 12px;
+}
+
+.form-hint {
+    margin-bottom: 12px;
+    color: rgba(255, 255, 255, 0.6);
+    font-size: 12px;
+}
+
+.document-feedback {
+    display: block;
+    margin-top: 7px;
+    color: #ffd59a;
+    font-size: 10px;
+    line-height: 1.5;
+}
+
+.matched-customer {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 10px 12px;
+    color: rgba(255, 255, 255, 0.75);
+    background: rgba(74, 222, 128, 0.08);
+    border: 1px solid rgba(74, 222, 128, 0.3);
+    border-radius: 8px;
+    font-size: 12px;
+}
+
+.matched-customer strong {
+    color: #4ade80;
+}
+
+.form-textarea {
+    width: 100%;
+    padding: 10px 12px;
+    color: #fff;
+    background: #0d1c30;
+    border: 1px solid #304660;
+    border-radius: 8px;
+    font: inherit;
+    font-size: 13px;
+    resize: vertical;
+}
+
+.form-textarea:focus {
+    outline: none;
+    border-color: #087bff;
+}
+
+/* Histórico do pedido */
+.order-history {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.order-history-item {
+    padding: 12px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 8px;
+    color: #b7c4d4;
+    font-size: 12px;
+}
+
+.order-history-heading {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 4px;
+}
+
+.order-history-heading strong {
+    color: #fff;
+    font-size: 13px;
+}
+
+.order-history-item ul {
+    margin: 6px 0;
+    padding-left: 18px;
+}
+
+.order-history-item small {
+    color: #7f93ab;
+}

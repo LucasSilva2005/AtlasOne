@@ -65,6 +65,10 @@ public class Order {
     @Column(name = "recipient_email", length = 255)
     private String recipientEmail;
 
+    /** CPF/CNPJ do destinatário no momento do pedido (normalizado). Independente do cadastro do cliente. */
+    @Column(name = "recipient_document", length = 14)
+    private String recipientDocument;
+
     @Column(name = "postal_code", length = 15)
     private String postalCode;
 
@@ -199,6 +203,10 @@ public class Order {
         return recipientEmail;
     }
 
+    public String getRecipientDocument() {
+        return recipientDocument;
+    }
+
     public String getPostalCode() {
         return postalCode;
     }
@@ -301,6 +309,10 @@ public class Order {
 
     public void setRecipientEmail(String recipientEmail) {
         this.recipientEmail = recipientEmail;
+    }
+
+    public void setRecipientDocument(String recipientDocument) {
+        this.recipientDocument = recipientDocument;
     }
 
     public void setPostalCode(String postalCode) {

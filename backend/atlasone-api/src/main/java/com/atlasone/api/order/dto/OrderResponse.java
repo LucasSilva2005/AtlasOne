@@ -24,6 +24,7 @@ public record OrderResponse(
         String recipientName,
         String recipientPhone,
         String recipientEmail,
+        String recipientDocument,
 
         String postalCode,
         String street,
@@ -39,6 +40,13 @@ public record OrderResponse(
         List<OrderItemResponse> items,
 
         Instant createdAt,
-        Instant updatedAt
+        Instant updatedAt,
+
+        /*
+         * Pedido com pelo menos uma entrega não cancelada: somente as observações podem ser
+         * editadas. Informado para a tela bloquear os campos antes da edição; a regra é
+         * sempre validada de novo no servidor.
+         */
+        boolean hasActiveDeliveries
 ) {
 }

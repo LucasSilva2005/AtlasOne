@@ -8,9 +8,9 @@ import {
 
 let refreshPromise: Promise<string> | null = null
 
-async function renewToken(): Promise<string> {
+async function renewToken(staleAccessToken: string | null): Promise<string> {
   if (!refreshPromise) {
-    refreshPromise = refreshAccessToken().finally(() => {
+    refreshPromise = refreshAccessToken(staleAccessToken).finally(() => {
       refreshPromise = null
     })
   }
@@ -47,7 +47,7 @@ export async function apiRequest(
   }
 
   try {
-    const newAccessToken = await renewToken()
+    const newAccessToken = await renewToken(accessToken)
 
     headers.set('Authorization', `Bearer ${newAccessToken}`)
 

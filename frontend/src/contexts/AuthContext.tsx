@@ -6,7 +6,7 @@ import {
     login as authenticate,
 } from '../services/authService'
 
-import { AuthContext } from './AuthContext'
+import { AuthContext } from './authContextDefinition'
 
 export function AuthProvider({ children }: { children: ReactNode }) {
     const [isAuthenticated, setIsAuthenticated] = useState(

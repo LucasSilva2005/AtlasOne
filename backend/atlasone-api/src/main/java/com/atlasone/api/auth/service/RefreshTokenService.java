@@ -6,6 +6,7 @@ import com.atlasone.api.organization.repository.OrganizationRepository;
 import com.atlasone.api.user.entity.AppUser;
 import com.atlasone.api.user.repository.AppUserRepository;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -44,6 +45,8 @@ public class RefreshTokenService {
     private final OrganizationRepository organizationRepository;
     private final Clock clock;
 
+    // Com dois construtores, o Spring precisa saber qual usar; o outro é só para testes.
+    @Autowired
     public RefreshTokenService(
             UserRefreshTokenRepository refreshTokenRepository,
             AppUserRepository appUserRepository,

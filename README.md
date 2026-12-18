@@ -547,7 +547,7 @@ A autenticação, a gestão de pedidos e a API de clientes já funcionam de pont
 
 ### Testes
 
-O backend possui 278 testes unitários e de controller (JUnit), executados com `.\mvnw.cmd test`. Há também o teste `AtlasoneApiApplicationTests.contextLoads`, que sobe a aplicação completa e só passa com as variáveis de conexão do banco configuradas (como faz o `run.ps1`). Os 278 testes não sobem o contexto Spring completo nem usam um PostgreSQL real, portanto não validam migrations, triggers e constraints do banco, nem a semântica real de transação e bloqueio (`FOR UPDATE`) da rotação de tokens. O frontend ainda não possui testes automatizados; a validação é feita com `npm run lint` e `npm run build`.
+O backend possui 279 testes unitários e de controller (JUnit), executados com `.\mvnw.cmd test`. Há também o teste `AtlasoneApiApplicationTests.contextLoads`, que sobe a aplicação completa e só passa com as variáveis de conexão do banco configuradas (como faz o `run.ps1`). Os 279 testes não sobem o contexto Spring completo (apenas um deles sobe os beans de autenticação, sem banco, para garantir que o Spring consegue criá-los) nem usam um PostgreSQL real, portanto não validam migrations, triggers e constraints do banco, nem a semântica real de transação e bloqueio (`FOR UPDATE`) da rotação de tokens. O frontend ainda não possui testes automatizados; a validação é feita com `npm run lint` e `npm run build`.
 
 ---
 

@@ -143,19 +143,22 @@ AtlasOne/
 │       ├── src/
 │       │   ├── main/
 │       │   │   ├── java/com/atlasone/api/
-│       │   │   │   ├── auth/
-│       │   │   │   ├── bootstrap/
-│       │   │   │   ├── common/
-│       │   │   │   ├── delivery/
+│       │   │   │   ├── auth/           # login, refresh token e rotação
+│       │   │   │   ├── bootstrap/      # cadastro inicial (organização e admin)
+│       │   │   │   ├── common/         # segurança, validação, documentos fiscais e erros
+│       │   │   │   ├── customer/       # clientes
+│       │   │   │   ├── delivery/       # entregas (somente leitura, usada pelos pedidos)
+│       │   │   │   ├── order/          # pedidos, itens, status e histórico
 │       │   │   │   ├── organization/
 │       │   │   │   └── user/
 │       │   │   │
 │       │   │   └── resources/
-│       │   │       └── db/migration/
+│       │   │       └── db/migration/   # V1 a V10 (Flyway)
 │       │   │
 │       │   └── test/
 │       │
 │       ├── .env.example
+│       ├── .env.staging.example
 │       ├── Dockerfile
 │       ├── mvnw
 │       ├── mvnw.cmd
@@ -165,16 +168,23 @@ AtlasOne/
 ├── frontend/
 │   ├── public/
 │   └── src/
+│       ├── contexts/      # sessão e autenticação (AuthProvider, useAuth)
 │       ├── layouts/
-│       ├── pages/
+│       ├── pages/         # Login, Dashboard e Pedidos
+│       ├── services/      # cliente HTTP, autenticação, clientes e pedidos
 │       ├── App.tsx
 │       ├── App.css
 │       ├── index.css
 │       └── main.tsx
 │
+├── documentation/   # reservado (vazio)
+├── infrastructure/  # reservado (vazio)
+├── mobile/          # reservado para o app do motorista (vazio)
 ├── docker-compose.yml
 └── README.md
 ```
+
+As pastas `documentation/`, `infrastructure/` e `mobile/` existem apenas localmente e ainda não têm conteúdo. O mesmo vale para os pacotes `integration/` e `route/` do backend: são estruturas reservadas, sem código.
 
 ---
 
@@ -458,33 +468,37 @@ A proposta visual busca transmitir uma experiência profissional, moderna e obje
 
 O desenvolvimento está organizado em etapas para construir uma base sólida antes de ampliar as funcionalidades.
 
-### Fundação técnica
+Uma funcionalidade só é marcada como concluída quando funciona de ponta a ponta. Uma tela visual sem integração não conta como concluída.
 
-- [x] Estrutura inicial do repositório
-- [x] Configuração do backend Spring Boot
-- [x] Conexão com PostgreSQL / Supabase
-- [x] Estrutura inicial de migrations
-- [x] Estrutura de autenticação JWT
-- [x] Serviço de refresh token e rotação
-- [x] Estrutura inicial do frontend React
-- [x] Dashboard administrativo demonstrativo
+### Concluído
 
-### Próximas etapas
+- [x] Estrutura do repositório, backend Spring Boot e conexão com PostgreSQL / Supabase
+- [x] Migrations V1 a V10 (organizações, usuários, clientes, pedidos, itens, eventos, entregas, volumes, atribuições, rotas e refresh tokens)
+- [x] Autenticação JWT com refresh token, rotação e revogação da família no reuso
+- [x] Tela de login, rotas protegidas e renovação automática da sessão
+- [x] Integração do frontend com o backend e das rotas do React Router com o layout
+- [x] Gestão de pedidos ponta a ponta (cadastro, edição com travas, status e histórico)
+- [x] Testes unitários e de controller do backend (sem Spring Context completo nem PostgreSQL real)
 
-- [ ] Integração do frontend com o backend
-- [ ] Integração das rotas do React Router com o layout
-- [ ] Tela de login e gerenciamento de sessão
+### Parcialmente implementado
+
+- [ ] Clientes: API completa; no frontend existe apenas a busca por documento no formulário de pedido (sem tela de clientes)
+- [ ] Entregas: tabelas e consulta usada pelos pedidos; sem criação de entregas nem tela
+- [ ] Rotas e motoristas: somente o esquema do banco (V5/V6); sem código no backend e telas provisórias
+- [ ] Dashboard: interface pronta, mas com dados fictícios
+- [ ] Sessão: não há logout no servidor (o frontend apenas apaga os tokens)
+- [ ] Rastreamento público: rota liberada na configuração de segurança, sem implementação
+
+### Não iniciado
+
 - [ ] Gestão de organizações e usuários
-- [ ] Gestão de pedidos
-- [ ] Gestão de entregas
-- [ ] Gestão de motoristas
 - [ ] Planejamento e acompanhamento de rotas
-- [ ] Rastreamento público de entregas
-- [ ] Integração com Bling
-- [ ] Notificações e comunicação com clientes
+- [ ] Integração com Bling e emissão/armazenamento de NF-e
+- [ ] Notificações e comunicação com clientes (WhatsApp)
 - [ ] Aplicativo do motorista
-- [ ] Indicadores e relatórios operacionais
-- [ ] Testes automatizados e preparação para produção
+- [ ] Indicadores e relatórios operacionais com dados reais
+- [ ] Testes de integração com PostgreSQL real, testes de frontend e CI
+- [ ] Preparação para produção (CORS e URL da API por ambiente, RLS no Supabase, Docker sem root)
 
 O roadmap representa a direção planejada do projeto e poderá ser atualizado conforme a evolução do desenvolvimento.
 
@@ -512,9 +526,19 @@ O desenvolvimento do AtlasOne é guiado por alguns princípios:
 
 O AtlasOne está em fase de desenvolvimento.
 
-A fundação técnica do backend, a estrutura inicial do banco de dados, a autenticação e o primeiro dashboard administrativo já foram iniciados.
+A autenticação, a gestão de pedidos e a API de clientes já funcionam de ponta a ponta, com frontend integrado ao backend. Entregas, motoristas e rotas estão em desenvolvimento.
 
-A integração entre os módulos e a implementação dos fluxos operacionais completos fazem parte das próximas etapas.
+### Limitações atuais
+
+- As telas de **Entregas**, **Motoristas**, **Rotas** e **Configurações** são provisórias (placeholders).
+- O **dashboard** exibe dados fictícios.
+- O `docker-compose.yml` sobe a API com o perfil `development`; não é uma configuração de produção.
+- O frontend chama a API em `http://localhost:8080` e o CORS aceita somente `http://localhost:5173`.
+- O build do frontend gera um pacote acima de 500 kB (melhoria de performance futura).
+
+### Testes
+
+O backend possui 232 testes unitários e de controller (JUnit), executados com `.\mvnw.cmd test`. Há também o teste `AtlasoneApiApplicationTests.contextLoads`, que sobe a aplicação completa e só passa com as variáveis de conexão do banco configuradas (como faz o `run.ps1`). Os 232 testes não sobem o contexto Spring completo nem usam um PostgreSQL real, portanto não validam migrations, triggers e constraints do banco. O frontend ainda não possui testes automatizados; a validação é feita com `npm run lint` e `npm run build`.
 
 ---
 

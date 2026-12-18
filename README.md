@@ -363,6 +363,7 @@ Prefixo:
 |---|---|---|
 | POST | `/api/v1/auth/login` | Autenticação de usuário |
 | POST | `/api/v1/auth/refresh` | Renovação do token de acesso |
+| POST | `/api/v1/auth/logout` | Encerra a sessão do refresh token informado (sempre `204`) |
 | GET | `/api/v1/customers` | Lista os clientes da organização |
 | POST | `/api/v1/customers/by-document` | Busca o cliente da organização por CPF/CNPJ, enviado no corpo `{"document": "..."}` (formulário de pedido) |
 | GET | `/api/v1/customers/{id}` | Detalha um cliente |
@@ -376,7 +377,15 @@ Prefixo:
 | GET | `/api/v1/orders/{id}/events` | Histórico do pedido |
 | GET | `/actuator/health` | Verificação de saúde da aplicação |
 
-Com exceção do login, da renovação de token e do health check, todos os endpoints exigem o token de acesso no cabeçalho `Authorization: Bearer <token>`. Os dados são sempre filtrados pela organização presente no token. Token sem usuário (`sub`) válido recebe `401`; token sem `organization_id` válido recebe `403`.
+### Sessão e autenticação
+
+- **Login:** credenciais inválidas recebem `401` com a mesma mensagem, exista ou não a empresa ou o usuário (a senha é sempre verificada com BCrypt, inclusive contra um hash fictício, para não revelar e-mails cadastrados pelo tempo de resposta).
+- **Limite de tentativas:** 5 falhas por empresa + e-mail ou 20 falhas por IP em 15 minutos bloqueiam novas tentativas até o fim da janela, com `429` e cabeçalho `Retry-After`. Um login bem-sucedido zera a contagem da conta. O limite fica em memória: não é compartilhado entre instâncias e é zerado ao reiniciar a API. O IP é o da conexão; atrás de um proxy, configure `server.forward-headers-strategy` somente se o proxy for confiável.
+- **Renovação (`/auth/refresh`):** cada uso troca o refresh token por um novo. Token desconhecido, expirado, reutilizado ou de usuário/empresa inativos recebe `401` com a mesma mensagem. Reuso de um token já trocado revoga a sessão inteira. Essas revogações são gravadas no banco antes da resposta.
+- **Logout (`/auth/logout`):** recebe `{"refreshToken": "..."}`, não exige access token e responde `204` sempre, sem revelar se o token existia. O access token já emitido continua válido até expirar (no máximo 15 minutos). O frontend encerra a sessão local mesmo se a API estiver indisponível e avisa as outras abas abertas.
+- **Erros da camada de segurança:** `401` e `403` gerados antes dos controllers seguem o mesmo formato `ProblemDetail` das demais respostas.
+
+Com exceção do login, da renovação de token, do logout e do health check, todos os endpoints exigem o token de acesso no cabeçalho `Authorization: Bearer <token>`. Os dados são sempre filtrados pela organização presente no token. Token sem usuário (`sub`) válido recebe `401`; token sem `organization_id` válido recebe `403`.
 
 ### Status dos pedidos
 
@@ -478,7 +487,7 @@ Uma funcionalidade só é marcada como concluída quando funciona de ponta a pon
 - [x] Tela de login, rotas protegidas e renovação automática da sessão
 - [x] Integração do frontend com o backend e das rotas do React Router com o layout
 - [x] Gestão de pedidos ponta a ponta (cadastro, edição com travas, status e histórico)
-- [x] Testes unitários e de controller do backend (sem Spring Context completo nem PostgreSQL real)
+- [x] Testes unitários e de controller do backend, incluindo autenticação (sem Spring Context completo nem PostgreSQL real)
 
 ### Parcialmente implementado
 
@@ -486,7 +495,7 @@ Uma funcionalidade só é marcada como concluída quando funciona de ponta a pon
 - [ ] Entregas: tabelas e consulta usada pelos pedidos; sem criação de entregas nem tela
 - [ ] Rotas e motoristas: somente o esquema do banco (V5/V6); sem código no backend e telas provisórias
 - [ ] Dashboard: interface pronta, mas com dados fictícios
-- [ ] Sessão: não há logout no servidor (o frontend apenas apaga os tokens)
+- [ ] Sessão: logout por sessão e limite de tentativas no login implementados; faltam "sair de todos os dispositivos", limpeza periódica de tokens expirados e um limite de tentativas compartilhado entre instâncias
 - [ ] Rastreamento público: rota liberada na configuração de segurança, sem implementação
 
 ### Não iniciado
@@ -538,7 +547,7 @@ A autenticação, a gestão de pedidos e a API de clientes já funcionam de pont
 
 ### Testes
 
-O backend possui 232 testes unitários e de controller (JUnit), executados com `.\mvnw.cmd test`. Há também o teste `AtlasoneApiApplicationTests.contextLoads`, que sobe a aplicação completa e só passa com as variáveis de conexão do banco configuradas (como faz o `run.ps1`). Os 232 testes não sobem o contexto Spring completo nem usam um PostgreSQL real, portanto não validam migrations, triggers e constraints do banco. O frontend ainda não possui testes automatizados; a validação é feita com `npm run lint` e `npm run build`.
+O backend possui 278 testes unitários e de controller (JUnit), executados com `.\mvnw.cmd test`. Há também o teste `AtlasoneApiApplicationTests.contextLoads`, que sobe a aplicação completa e só passa com as variáveis de conexão do banco configuradas (como faz o `run.ps1`). Os 278 testes não sobem o contexto Spring completo nem usam um PostgreSQL real, portanto não validam migrations, triggers e constraints do banco, nem a semântica real de transação e bloqueio (`FOR UPDATE`) da rotação de tokens. O frontend ainda não possui testes automatizados; a validação é feita com `npm run lint` e `npm run build`.
 
 ---
 

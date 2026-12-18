@@ -1,10 +1,15 @@
 package com.atlasone.api.common.exception;
 
+import com.atlasone.api.auth.exception.InvalidRefreshTokenException;
+import com.atlasone.api.auth.exception.LoginRateLimitedException;
+import com.atlasone.api.auth.exception.RefreshTokenReuseException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -64,6 +69,28 @@ public class GlobalExceptionHandler {
         return ProblemDetail.forStatusAndDetail(
                 HttpStatus.UNAUTHORIZED,
                 exception.getMessage());
+    }
+
+    /**
+     * Refresh token inválido, expirado, de conta inativa ou reutilizado: sempre 401 com a
+     * mesma mensagem, para não revelar o motivo. A revogação correspondente já foi gravada
+     * antes de a exceção ser lançada (ver RefreshTokenService).
+     */
+    @ExceptionHandler({InvalidRefreshTokenException.class, RefreshTokenReuseException.class})
+    public ProblemDetail handleInvalidRefreshToken(RuntimeException exception) {
+        return ProblemDetail.forStatusAndDetail(
+                HttpStatus.UNAUTHORIZED,
+                InvalidRefreshTokenException.MESSAGE);
+    }
+
+    @ExceptionHandler(LoginRateLimitedException.class)
+    public ResponseEntity<ProblemDetail> handleLoginRateLimited(LoginRateLimitedException exception) {
+        return ResponseEntity
+                .status(HttpStatus.TOO_MANY_REQUESTS)
+                .header(HttpHeaders.RETRY_AFTER, String.valueOf(exception.getRetryAfterSeconds()))
+                .body(ProblemDetail.forStatusAndDetail(
+                        HttpStatus.TOO_MANY_REQUESTS,
+                        LoginRateLimitedException.MESSAGE));
     }
 
     @ExceptionHandler(AccessDeniedException.class)

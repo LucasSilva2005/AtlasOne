@@ -50,7 +50,22 @@ public class SecurityConfig {
                         .anyRequest().authenticated()
                 )
 
+                .exceptionHandling(exceptions -> exceptions
+                        .authenticationEntryPoint(
+                                ProblemDetailSecurityHandlers.authenticationEntryPoint()
+                        )
+                        .accessDeniedHandler(
+                                ProblemDetailSecurityHandlers.accessDeniedHandler()
+                        )
+                )
+
                 .oauth2ResourceServer(oauth2 -> oauth2
+                        .authenticationEntryPoint(
+                                ProblemDetailSecurityHandlers.authenticationEntryPoint()
+                        )
+                        .accessDeniedHandler(
+                                ProblemDetailSecurityHandlers.accessDeniedHandler()
+                        )
                         .jwt(jwt -> jwt
                                 .jwtAuthenticationConverter(
                                         jwtAuthenticationConverter
